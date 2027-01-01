@@ -451,7 +451,7 @@ class Api:
         freq, mode = last_heard(qsolog.between(iso_minutes(start)), parks, start)
         self._confirming = now
         return {"ok": True, "call": call, "parks": parks, "freq": freq, "mode": mode, "nfer": nfer_note(parks),
-                "unsure": self._own.unsure(call, parks)}
+                "unsure": bool(self._own.unsure(call, parks))}
 
     def spot_send(self, freq, mode, comment=""):
         now = self._activation()
@@ -473,8 +473,11 @@ class Api:
 
     def spot_check(self):
         """Did the spot that got no answer arrive? Only reads."""
+        now = self._activation()
+        if not now:
+            return {"ok": False, "error": t("api.notRecording")}
         try:
-            return {"ok": True, "found": self._own.arrived()}
+            return {"ok": True, "found": self._own.arrived(*now[:2])}
         except SpotError as e:
             return {"ok": False, "error": str(e)}
 

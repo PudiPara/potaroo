@@ -24,6 +24,7 @@ window.pywebview = { api: new Proxy({}, { get: (_, name) => (...args) =>
 </script>
 """
 app.Api.start_receiver = lambda self: None   # the desktop dev app owns the UDP listeners
+app.Api.spot_send = lambda self, *a: {"ok": False, "error": "dev_web never posts a spot"}   # any web page could call it here
 api = app.Api()
 
 

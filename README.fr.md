@@ -60,7 +60,7 @@ Le parc de la station en face est déterminé dans cet ordre :
 3. **Les spots enregistrés pendant l’activation** (seulement depuis un fichier ADIF ; spots de 30 minutes avant à 10 minutes après le QSO)
 4. SIG_INFO / POTA_REF du logger
 
-Elle ne lit que des données que pota.app rend publiques (api.pota.app), sans connexion (et sans soutien officiel de POTA). Tenir le log, c’est le travail du logger : cette application se charge uniquement du jugement et de la création des fichiers d’envoi, et ne modifie jamais le log du logger.
+Elle lit des données que pota.app rend publiques (api.pota.app). Elle n’envoie à pota.app que votre propre spot, lorsque vous appuyez sur « Envoyer » dans la confirmation de « Publier mon spot ». Aucune connexion à un compte n’est nécessaire (et il n’y a pas de soutien officiel de POTA). Tenir le log, c’est le travail du logger : cette application se charge uniquement du jugement, de la création des fichiers d’envoi et de l’envoi de votre spot, et ne modifie jamais le log du logger.
 
 ## Téléchargement
 

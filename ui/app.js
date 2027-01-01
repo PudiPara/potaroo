@@ -1034,6 +1034,7 @@
     spotBusy(false); $("#spotSend").textContent = t("own.send");
     if (r.ok) { spotClose(); toast(t("own.sent")); return; }
     showError($("#spotError"), r.error); $("#spotCheck").hidden = !r.unsure;
+    $(r.unsure ? "#spotCheck" : "#spotSend").focus();   // disabling the button dropped the focus: Esc needs it in here
   });
   $("#spotCheck").addEventListener("click", async () => {
     spotBusy(true);
@@ -1041,7 +1042,7 @@
     try { r = await api.spot_check(); } catch (e) { r = { error: String(e) }; }
     spotBusy(false);
     if (r.found) { spotClose(); toast(t("own.found")); return; }
-    showError($("#spotError"), r.ok ? t("own.notFound") : r.error);
+    showError($("#spotError"), r.ok ? t("own.notFound") : r.error); $("#spotCheck").focus();
   });
 
   // ---- finish: stop, write this park's upload file(s), back to the start

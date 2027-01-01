@@ -60,7 +60,7 @@ O parque da outra estação é decidido nesta ordem:
 3. **Spots gravados durante a ativação** (só ao gerar de um arquivo ADIF; spots de 30 minutos antes até 10 minutos depois do QSO)
 4. SIG_INFO / POTA_REF do programa de log
 
-Só lê dados que o pota.app torna públicos (api.pota.app), sem login (e sem suporte oficial do POTA). Guardar o log é trabalho do programa de log: este app só julga e gera os arquivos de upload, e nunca altera o log do programa de log.
+Lê dados que o pota.app torna públicos (api.pota.app). A única coisa que envia ao pota.app é o seu próprio spot, quando você pressiona “Enviar” na confirmação de “Publicar meu spot”. Não é preciso fazer login (e não há suporte oficial do POTA). Guardar o log é trabalho do programa de log: este app só julga, gera os arquivos de upload e envia o seu spot, e nunca altera o log do programa de log.
 
 ## Download
 

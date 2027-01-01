@@ -510,14 +510,16 @@ def nfer_note(parks):
 
 
 def last_heard(recs, parks, start):
-    """The frequency (kHz) and mode of the newest QSO of this activation: at these parks and not before its start
-    (no margin here: a QSO of the activation before must not fill the form). -> (freq, mode), "" when unknown."""
+    """The frequency (kHz) and mode of the newest QSO of this activation: not before its start (no margin here: a QSO
+    of the activation before must not fill the form), and at one of these parks or without a park (the logger says
+    none). -> (freq, mode), "" when unknown."""
     since = re.sub(r"\D", "", start)[:14]
     when = lambda r: (r.get("QSO_DATE") or "") + (r.get("TIME_ON") or "").ljust(6, "0")
-    mine = [r for r in recs if when(r) >= since and set(my_parks_of(r)) == set(parks)]
+    at = lambda r: set(my_parks_of(r))
+    mine = [r for r in recs if when(r) >= since and (not at(r) or at(r) & set(parks))]
     if not mine:
         return "", ""
-    r = max(mine, key=when)
+    r = max(reversed(mine), key=when)      # the same minute: the one received last
     try:
         freq = khz_text(float(freq_text(r.get("FREQ"))) * 1000)
     except ValueError:
@@ -542,7 +544,8 @@ def own_spot(call, parks, freq, mode, comment, loc=""):
     rec = adif_mode(mode)
     if not mode_known(rec):
         raise SpotError(t("api.spotMode"))
-    note = " ".join(x for x in (" ".join(str(comment or "").split())[:SPOT_COMMENT], nfer_note(parks)) if x)
+    words = "".join(c for c in " ".join(str(comment or "").split()) if c.isprintable())[:SPOT_COMMENT]
+    note = " ".join(x for x in (words, nfer_note(parks)) if x)
     spot = {"activator": call, "spotter": call, "frequency": khz_text(float(freq)), "reference": parks[0],
             "mode": mode_of(rec), "source": "Potaroo", "comments": note}
     if len(parks) > 1 and loc:
@@ -556,48 +559,51 @@ class OwnSpots:
     def __init__(self):
         self._lock = threading.Lock()
         self._sent = {}            # (park, band, mode) -> time.monotonic() of the spot
-        self._open = None          # the spot of which it is not known whether it arrived, and when it was sent
+        self._open = {}            # call + the same key -> (spot, when it was sent): not known whether it arrived
 
     def unsure(self, call, parks):
-        """Is there a spot of this activation that may or may not be on pota.app?"""
-        s = self._open
-        return bool(s and s[0]["activator"] == call and s[0]["reference"] in parks)
+        """The spots of this station at this park that may or may not be on pota.app, as keys of _open, oldest first."""
+        return [k for k in list(self._open) if k[:2] == (call, parks[0])]
 
     def send(self, call, parks, freq, mode, comment, loc=""):
         spot, band = own_spot(call, parks, freq, mode, comment, loc)
         keys = [(p, band, spot["mode"]) for p in parks]
+        mine = (call,) + keys[0]
         with self._lock:           # taken before sending: a second press meanwhile finds it
             now = time.monotonic()
             left = max(SPOT_HOLD - (now - self._sent.get(k, now - SPOT_HOLD)) for k in keys)
             if left > 0:
-                raise SpotError(t("api.spotWait", m=math.ceil(left / 60)), self.unsure(call, parks))
+                raise SpotError(t("api.spotWait", m=math.ceil(left / 60)), bool(self.unsure(call, parks)))
             self._sent.update(dict.fromkeys(keys, now))
         at = now_utc() - dt.timedelta(seconds=clock_skew() or 0)    # pota.app stamps spots by its own clock
         try:
             answer = post_json("spot/", spot)
-            if not isinstance(answer, (list, dict)) or (isinstance(answer, dict) and answer.get("error")):
+            if not _accepted(answer):
                 raise Unsure("unexpected answer")
         except Unsure as e:        # stays held: it may be on pota.app
             logging.warning("own spot: unsure, %s", e)
-            self._open = spot, at
+            self._open.pop(mine, None)
+            self._open[mine] = spot, at
             raise SpotError(t("api.spotUnsure"), True)
         except Exception as e:
-            with self._lock:
-                for k in keys:
-                    self._sent.pop(k, None)
+            code = e.code if isinstance(e, urllib.error.HTTPError) else 0
+            if code != 429:        # "too many": stays held, so that pressing again does not add to it
+                with self._lock:
+                    for k in keys:
+                        self._sent.pop(k, None)
             logging.warning("own spot: not sent, %s", e)
-            raise SpotError(t("api.spotRefused", err=str(e)) if isinstance(e, urllib.error.HTTPError)
-                            else t("api.spotOffline"), self.unsure(call, parks))
-        self._open = None
+            raise SpotError(t("api.spotRefused", err="HTTP %d" % code) if code else t("api.spotOffline"),
+                            bool(self.unsure(call, parks)))
+        self._open.pop(mine, None)
 
-    def arrived(self):
-        """Look the unsure spot up on pota.app. -> True: it is there; False: not (yet). Not finding it does not lift
-        the hold: pota.app may list it a little later."""
-        if not self._open:
-            return True
-        spot, at = self._open
+    def arrived(self, call, parks):
+        """Look the unsure spots up on pota.app. -> True: the newest of them is there; False: not (yet), or there is
+        none. Not finding it does not lift the hold: pota.app may list it a little later."""
+        keys = self.unsure(call, parks)
+        if not keys:
+            return False
         try:
-            seen = fetch_json("spot/comments/%s/%s" % (quote(spot["activator"], safe=""), spot["reference"]), timeout=8) or []
+            seen = fetch_json("spot/comments/%s/%s" % (quote(call, safe=""), parks[0]), timeout=8)
         except urllib.error.HTTPError as e:
             if e.code != 404:      # 404: nobody has spotted this station here
                 raise SpotError(t("api.spotCheckFail"), True)
@@ -606,10 +612,16 @@ class OwnSpots:
             raise SpotError(t("api.spotCheckFail"), True)
         if not isinstance(seen, list):
             raise SpotError(t("api.spotCheckFail"), True)
-        if not any(_same_spot(x, spot, at) for x in seen):
-            return False
-        self._open = None
-        return True
+        found = [k for k in keys if any(_same_spot(x, *self._open[k]) for x in seen if isinstance(x, dict))]
+        for k in found:
+            self._open.pop(k, None)
+        return keys[-1] in found
+
+
+def _accepted(answer):
+    """pota.app answers a spot with the current spots (hunterlog, Ham2K PoLo); anything that says or may mean "no" is not it."""
+    rows = answer if isinstance(answer, list) else [answer]
+    return answer != {} and all(isinstance(r, dict) and not r.get("error") and r.get("success") is not False for r in rows)
 
 
 def _same_spot(seen, spot, at):
@@ -619,7 +631,8 @@ def _same_spot(seen, spot, at):
     except (TypeError, ValueError):
         return False
     return bool(near and when and (when - at).total_seconds() >= -120        # the clocks may differ a little
-                and (seen.get("spotter") or "").upper() == spot["activator"])
+                and str(seen.get("spotter") or "").upper() == spot["activator"]
+                and str(seen.get("mode") or spot["mode"]).upper() == spot["mode"])
 
 
 # ---------------------------------------------------------------- who is on the air now

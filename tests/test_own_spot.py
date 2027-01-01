@@ -1,6 +1,7 @@
 """スポットを出す: what is sent, never without the confirmation, never twice in a row, and what each failure says.
-Nothing here reaches pota.app: urlopen is a fake that keeps what it was given."""
+Nothing here reaches pota.app: urlopen (GET) and _post_open (POST) are a fake that keeps what it was given."""
 import glob
+import http.server
 import io
 import json
 import os
@@ -39,7 +40,7 @@ def qso(time_on, freq, mode, park="US-0001", date="20261201"):
 
 class OwnSpotTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (potacommon.DATA_DIR, potacommon.urllib.request.urlopen, potacommon.subprocess.run,
+        self._saved = (potacommon.DATA_DIR, potacommon.urllib.request.urlopen, potacommon.subprocess.run, potacommon._post_open,
                        app.qsolog.between, app.common_locations)
         potacommon.DATA_DIR = tempfile.mkdtemp()
         potacommon._down.clear()
@@ -50,14 +51,14 @@ class OwnSpotTest(unittest.TestCase):
             if isinstance(self.reply, Exception):
                 raise self.reply
             return Answer(self.reply, req.full_url)
-        potacommon.urllib.request.urlopen = urlopen
+        potacommon.urllib.request.urlopen = potacommon._post_open = urlopen
         potacommon.subprocess.run = lambda *a, **k: self.fail("curl is only for a certificate problem")
         app.qsolog.between = lambda *a: self.log
         app.common_locations = lambda parks: {"options": [{"code": "US-ME"}]}
         self.api = self.recording(["US-0001"])
 
     def tearDown(self):
-        (potacommon.DATA_DIR, potacommon.urllib.request.urlopen, potacommon.subprocess.run,
+        (potacommon.DATA_DIR, potacommon.urllib.request.urlopen, potacommon.subprocess.run, potacommon._post_open,
          app.qsolog.between, app.common_locations) = self._saved
         potacommon._down.clear()
 
@@ -79,7 +80,7 @@ class OwnSpotTest(unittest.TestCase):
 
     # ---- what is sent
     def test_what_is_sent(self):
-        self.assertEqual(self.send("14062.0", "cw", "  QRP\n 5W "), {"ok": True})
+        self.assertEqual(self.send("14062.0", "cw", "  QRP\n 5W\x07\u202e "), {"ok": True})
         req = self.sent[0]
         self.assertEqual((req.get_method(), req.full_url), ("POST", "https://api.pota.app/spot/"))
         self.assertEqual(req.get_header("User-agent"), potacommon.USER_AGENT)
@@ -108,6 +109,13 @@ class OwnSpotTest(unittest.TestCase):
         d = self.api.spot_draft()
         self.assertEqual((d["call"], list(d["parks"]), d["freq"], d["mode"]), ("N0CALL", ["US-0001"], "14062.5", "CW"))
         self.assertEqual(self.sent, [])
+
+    def test_draft_takes_a_qso_with_one_of_the_2fer_parks_or_none(self):
+        self.api = self.recording(["US-0001", "US-0002"])
+        self.log = [qso("010500", "14.0625", "CW"), dict(qso("010600", "7.03", "CW"), MY_SIG="", MY_SIG_INFO="")]
+        self.assertEqual(self.api.spot_draft()["freq"], "7030")
+        self.log = [qso("0105", "14.0625", "CW"), qso("0105", "14.07", "CW", park="US-0002")]      # the same minute
+        self.assertEqual(self.api.spot_draft()["freq"], "14070")
 
     def test_draft_is_empty_when_only_the_activation_before_has_qsos(self):
         self.log = [qso("005900", "7.030", "CW"), qso("235900", "7.030", "CW", date="20261130")]
@@ -160,9 +168,32 @@ class OwnSpotTest(unittest.TestCase):
         self.reply = b"[]"
         self.assertTrue(self.send()["ok"])
 
+    def test_too_many_stays_held(self):
+        self.refused(429)
+        self.assertIn("HTTP 429", self.send()["error"])
+        self.reply = b"[]"
+        self.assertFalse(self.send()["ok"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_two_unsure_spots_are_looked_up_apart(self):
+        self.assertEqual(self.api.spot_check(), {"ok": True, "found": False})     # nothing to look up
+        self.assertEqual(self.sent, [])
+        self.reply = TimeoutError("timed out")
+        self.send("14062")
+        self.send("7030")
+        self.reply = b"[]"
+        self.assertTrue(self.send("21050")["ok"])                          # says nothing about the two
+        now = spots.now_utc().strftime("%Y-%m-%dT%H:%M:%S")
+        on = lambda freq, mode="CW": {"spotter": "N0CALL", "frequency": freq, "mode": mode, "spotTime": now}
+        for seen, found in (([on("14062")], False), ([on("7030", "SSB"), None], False), ([on("7030")], True)):
+            self.reply = json.dumps(seen).encode()
+            self.assertEqual(self.api.spot_check(), {"ok": True, "found": found}, seen)
+        self.assertFalse(self.api.spot_draft()["unsure"])
+
     def test_unsure_is_held_and_can_be_looked_up(self):
         for reply in (urllib.error.URLError(TimeoutError("timed out")), socket.timeout("timed out"), b"<html>", b"", b'"no"',
-                      b'{"error": "x"}', urllib.error.HTTPError("u", 502, "bad", None, None)):
+                      b'{"error": "x"}', b"{}", b"null", b'{"success": false}', b'[{"error": "x"}]',
+                      urllib.error.HTTPError("u", 302, "moved", None, None), urllib.error.HTTPError("u", 502, "bad", None, None)):
             self.api, self.sent, self.reply = self.recording(["US-0001"]), [], reply
             r = self.send()
             self.assertEqual((r["ok"], r["unsure"], len(self.sent)), (False, True, 1), reply)
@@ -172,14 +203,40 @@ class OwnSpotTest(unittest.TestCase):
         self.reply = b"[]"
         self.assertEqual(self.api.spot_check(), {"ok": True, "found": False})
         self.assertEqual(self.sent[-1].get_method(), "GET")
-        self.reply = b"{}x"
-        self.assertFalse(self.api.spot_check()["ok"])
+        for self.reply in (b"{}x", b"null", b"{}"):
+            self.assertFalse(self.api.spot_check()["ok"])
         old = {"spotter": "N0CALL", "frequency": "14062", "spotTime": "2020-01-01T00:00:00"}
         self.reply = json.dumps([old]).encode()
         self.assertFalse(self.api.spot_check()["found"])
         self.reply = json.dumps([dict(old, spotTime=spots.now_utc().strftime("%Y-%m-%dT%H:%M:%S"))]).encode()
         self.assertTrue(self.api.spot_check()["found"])
         self.assertFalse(self.api.spot_draft()["unsure"])
+
+    def test_a_redirect_is_not_followed(self):
+        asked = []
+
+        class Moved(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                asked.append(self.command)
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            do_GET = do_POST = answer
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Moved)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        potacommon._post_open, potacommon.API, api = self._saved[3], "http://127.0.0.1:%d" % srv.server_port, potacommon.API
+        try:
+            self.assertRaises(potacommon.Unsure, potacommon.post_json, "spot/", {})
+        finally:
+            potacommon.API = api
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(asked, ["POST"])
 
     def test_no_connection(self):
         self.reply = urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
