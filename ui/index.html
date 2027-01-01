@@ -150,6 +150,7 @@
               <div class="clock" id="elapsed">00:00:00</div>
               <div class="dash-actions">
                 <button class="btn bar-toggle" id="toBar" role="switch" aria-checked="false"><span class="switch-ui"></span><span data-i18n="live.toBar">バー表示</span></button>
+                <button class="btn" id="spotOpen" data-i18n="own.open">スポットを出す</button>
                 <button class="btn btn-finish" id="finishLive" data-i18n="live.finish">この公園での運用を終了</button>
               </div>
             </div>
@@ -511,6 +512,28 @@
       </table>
     </div>
     <div class="modal-actions"><button class="btn btn-primary" id="editorClose" data-i18n="done.close">閉じる</button></div>
+  </div>
+</div>
+<div class="modal" id="spotModal" hidden role="dialog" aria-modal="true" aria-labelledby="spotTitle">
+  <div class="modal-card">
+    <h2 id="spotTitle" data-i18n="own.title">自分のスポットを pota.app に出しますか？</h2>
+    <div class="modal-body">
+      <p data-i18n="own.p"></p>
+      <div class="own-form">
+        <span data-i18n="own.call">コールサイン</span><strong id="spotCall"></strong>
+        <span data-i18n="own.parks">公園</span><span id="spotParks"></span>
+        <label for="spotFreq" data-i18n="own.freq">周波数（kHz）</label><input class="cfg-select" id="spotFreq" inputmode="decimal" autocomplete="off" maxlength="12">
+        <label for="spotMode" data-i18n="own.mode">モード</label><input class="cfg-select" id="spotMode" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12">
+        <label for="spotComment" data-i18n="own.comment">コメント（なくてもよい）</label><input class="cfg-select" id="spotComment" autocomplete="off" maxlength="100">
+      </div>
+      <p class="muted" id="spotNfer" hidden></p>
+      <p class="error" id="spotError" role="alert" hidden></p>
+      <button class="btn" id="spotCheck" data-i18n="own.check" hidden>出たか確かめる</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="spotCancel" data-i18n="close.cancel">キャンセル</button>
+      <button class="btn btn-primary" id="spotSend" data-i18n="own.send">送る</button>
+    </div>
   </div>
 </div>
 <div class="modal" id="closeModal" hidden role="dialog" aria-modal="true">

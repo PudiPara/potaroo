@@ -8,6 +8,7 @@
   summarize(spots)            one row per station for the アクティベート中 page (2fer, band, mode group)
   SpotLogger                  records spots every minute while activating (spots-YYYYMMDD.jsonl) and the
                               session window (sessions.json) that the builder uses to find activation QSOs
+  OwnSpots                    the operator's own spot (スポットを出す): what is sent, when it may be sent again, whether it arrived
   load_spots(), load_sessions()   those files, parsed; SESSION_MARGIN widens each session window
 
 Time rules live here and nowhere else:
@@ -24,13 +25,15 @@ import os
 import re
 import threading
 import time
+import urllib.error
 from collections import defaultdict
 from urllib.parse import quote
 
 from i18n import Text, t
 from locations import NAMES as LOCATION_NAMES
-from potacommon import (band_from_khz, base_call, data_path, fetch_json, grid_center, iso_minutes, mode_group, offline, parks_in,
-                        read_json, rec_minutes, resource, split_parks, utc_minutes, utc_stamp, write_json)
+from potacommon import (CALL_RE, Unsure, adif_mode, band_from_khz, base_call, clock_skew, data_path, fetch_json, freq_text, grid_center,
+                        iso_minutes, mode_group, mode_known, mode_of, my_parks_of, offline, parks_in, post_json, read_json, rec_minutes,
+                        resource, split_parks, utc_minutes, utc_stamp, write_json)
 
 SPOT_BEFORE = 30       # minutes
 SPOT_AFTER = 10        # minutes
@@ -486,6 +489,137 @@ def common_locations(refs):
     return {"options": [{"code": c, "name": names.get(c, "")} for c in (common or [])],
             "multi": [ref for ref in parks if len(info[ref]["locations"]) > 1], "apart": apart,
             "none": known >= 2 and not common}
+
+
+# ---------------------------------------------------------------- the operator's own spot (スポットを出す)
+SPOT_HOLD = 5 * 60       # seconds before the same park, band and mode may be spotted again
+SPOT_COMMENT = 100       # characters of the operator's own comment
+
+
+class SpotError(Exception):
+    """A spot that was not sent, or (unsure) may have been: the text says which."""
+
+    def __init__(self, text, unsure=False):
+        super().__init__(text)
+        self.unsure = unsure
+
+
+def nfer_note(parks):
+    """What a 2fer adds to the comment: the API takes one reference, and hunters (and parks_of) read the others here."""
+    return "%d-fer: %s" % (len(parks), " ".join(parks)) if len(parks) > 1 else ""
+
+
+def last_heard(recs, parks, start):
+    """The frequency (kHz) and mode of the newest QSO of this activation: at these parks and not before its start
+    (no margin here: a QSO of the activation before must not fill the form). -> (freq, mode), "" when unknown."""
+    since = re.sub(r"\D", "", start)[:14]
+    when = lambda r: (r.get("QSO_DATE") or "") + (r.get("TIME_ON") or "").ljust(6, "0")
+    mine = [r for r in recs if when(r) >= since and set(my_parks_of(r)) == set(parks)]
+    if not mine:
+        return "", ""
+    r = max(mine, key=when)
+    try:
+        freq = khz_text(float(freq_text(r.get("FREQ"))) * 1000)
+    except ValueError:
+        freq = ""
+    return freq, mode_of(r)
+
+
+def khz_text(khz):
+    return ("%.1f" % khz).rstrip("0").rstrip(".")
+
+
+def own_spot(call, parks, freq, mode, comment, loc=""):
+    """-> (the spot as api.pota.app/spot/ takes it, its band). SpotError says what is missing.
+    A 2fer is one spot: the first park is the reference, all of them are in the comment, and when the location they
+    share is known they also go as otherReferences (pota.app refuses those for parks in different locations)."""
+    if not CALL_RE.fullmatch(call or "") or not parks:
+        raise SpotError(t("api.noCall"))
+    freq = freq_text(freq)
+    band = band_from_khz(freq) if re.fullmatch(r"\d+(\.\d*)?", freq) else ""
+    if not band:
+        raise SpotError(t("api.spotFreq"))
+    rec = adif_mode(mode)
+    if not mode_known(rec):
+        raise SpotError(t("api.spotMode"))
+    note = " ".join(x for x in (" ".join(str(comment or "").split())[:SPOT_COMMENT], nfer_note(parks)) if x)
+    spot = {"activator": call, "spotter": call, "frequency": khz_text(float(freq)), "reference": parks[0],
+            "mode": mode_of(rec), "source": "Potaroo", "comments": note}
+    if len(parks) > 1 and loc:
+        spot.update(otherReferences=parks[1:], locationDesc=loc)
+    return spot, band
+
+
+class OwnSpots:
+    """Sends the operator's spot, once per press, and remembers what went out. In memory only: a restart forgets it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sent = {}            # (park, band, mode) -> time.monotonic() of the spot
+        self._open = None          # the spot of which it is not known whether it arrived, and when it was sent
+
+    def unsure(self, call, parks):
+        """Is there a spot of this activation that may or may not be on pota.app?"""
+        s = self._open
+        return bool(s and s[0]["activator"] == call and s[0]["reference"] in parks)
+
+    def send(self, call, parks, freq, mode, comment, loc=""):
+        spot, band = own_spot(call, parks, freq, mode, comment, loc)
+        keys = [(p, band, spot["mode"]) for p in parks]
+        with self._lock:           # taken before sending: a second press meanwhile finds it
+            now = time.monotonic()
+            left = max(SPOT_HOLD - (now - self._sent.get(k, now - SPOT_HOLD)) for k in keys)
+            if left > 0:
+                raise SpotError(t("api.spotWait", m=math.ceil(left / 60)), self.unsure(call, parks))
+            self._sent.update(dict.fromkeys(keys, now))
+        at = now_utc() - dt.timedelta(seconds=clock_skew() or 0)    # pota.app stamps spots by its own clock
+        try:
+            answer = post_json("spot/", spot)
+            if not isinstance(answer, (list, dict)) or (isinstance(answer, dict) and answer.get("error")):
+                raise Unsure("unexpected answer")
+        except Unsure as e:        # stays held: it may be on pota.app
+            logging.warning("own spot: unsure, %s", e)
+            self._open = spot, at
+            raise SpotError(t("api.spotUnsure"), True)
+        except Exception as e:
+            with self._lock:
+                for k in keys:
+                    self._sent.pop(k, None)
+            logging.warning("own spot: not sent, %s", e)
+            raise SpotError(t("api.spotRefused", err=str(e)) if isinstance(e, urllib.error.HTTPError)
+                            else t("api.spotOffline"), self.unsure(call, parks))
+        self._open = None
+
+    def arrived(self):
+        """Look the unsure spot up on pota.app. -> True: it is there; False: not (yet). Not finding it does not lift
+        the hold: pota.app may list it a little later."""
+        if not self._open:
+            return True
+        spot, at = self._open
+        try:
+            seen = fetch_json("spot/comments/%s/%s" % (quote(spot["activator"], safe=""), spot["reference"]), timeout=8) or []
+        except urllib.error.HTTPError as e:
+            if e.code != 404:      # 404: nobody has spotted this station here
+                raise SpotError(t("api.spotCheckFail"), True)
+            seen = []
+        except Exception:
+            raise SpotError(t("api.spotCheckFail"), True)
+        if not isinstance(seen, list):
+            raise SpotError(t("api.spotCheckFail"), True)
+        if not any(_same_spot(x, spot, at) for x in seen):
+            return False
+        self._open = None
+        return True
+
+
+def _same_spot(seen, spot, at):
+    when = spot_time(seen)
+    try:
+        near = abs(float(seen.get("frequency")) - float(spot["frequency"])) < 0.05
+    except (TypeError, ValueError):
+        return False
+    return bool(near and when and (when - at).total_seconds() >= -120        # the clocks may differ a little
+                and (seen.get("spotter") or "").upper() == spot["activator"])
 
 
 # ---------------------------------------------------------------- who is on the air now
