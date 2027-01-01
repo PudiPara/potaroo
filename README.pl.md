@@ -60,7 +60,7 @@ Park drugiej stacji ustalany jest w tej kolejności:
 3. **Spoty zapisane podczas aktywacji** (tylko przy tworzeniu z pliku ADIF; spoty od 30 minut przed do 10 minut po QSO)
 4. SIG_INFO / POTA_REF z programu do logowania
 
-Aplikacja odczytuje tylko dane, które pota.app udostępnia publicznie (api.pota.app), bez logowania (i bez oficjalnego wsparcia POTA). Przechowywanie logu to zadanie programu do logowania. Ta aplikacja zajmuje się tylko oceną i tworzeniem plików do wysłania i nigdy nie zmienia logu w programie do logowania.
+Aplikacja odczytuje dane, które pota.app udostępnia publicznie (api.pota.app). Do pota.app wysyła tylko Twój własny spot, gdy w oknie potwierdzenia „Wyślij mój spot” naciśniesz „Wyślij”. Logowanie do konta nie jest potrzebne (nie ma też oficjalnego wsparcia POTA). Przechowywanie logu to zadanie programu do logowania. Ta aplikacja zajmuje się tylko oceną, tworzeniem plików do wysłania i wysyłaniem Twojego spotu i nigdy nie zmienia logu w programie do logowania.
 
 ## Pobieranie
 

@@ -10,7 +10,7 @@
     acts: [], selected: new Set(), listeners: [], receiver: {}, editing: null, bar: false, cheered: null,
     lang: "ja", langs: [], termsAccepted: "", mypota: {}, huntedShown: new Set(),
   };
-  const TERMS_VERSION = "2026-10-20";
+  const TERMS_VERSION = "2027-01-01";
 
   // ---------- i18n ----------
   let L = {};
@@ -1011,6 +1011,39 @@
   $$("#liveRun .live-grid .seg button").forEach((b) => b.addEventListener("click", () => {   // the home / world switch, not the tabs
     st.prefix = b.dataset.prefix; segSet("#liveRun .live-grid .seg", "prefix", st.prefix); api.save({ prefix: st.prefix }); renderSpots();
   }));
+
+  // ---- スポットを出す: a confirmation first; only its 送る sends, once (Python checks and decides)
+  const spotBusy = (on) => ["#spotSend", "#spotCancel", "#spotCheck"].forEach((s) => ($(s).disabled = on));
+  const spotClose = () => { $("#spotModal").hidden = true; $("#spotOpen").focus(); };
+  $("#spotOpen").addEventListener("click", async () => {
+    const d = await api.spot_draft();
+    if (!d.ok) { toast(d.error); return; }
+    $("#spotCall").textContent = d.call; $("#spotParks").innerHTML = plates(d.parks);
+    $("#spotFreq").value = d.freq; $("#spotMode").value = d.mode; $("#spotComment").value = "";
+    $("#spotNfer").hidden = !d.nfer; $("#spotNfer").textContent = t("own.nfer", { x: d.nfer });
+    showError($("#spotError"), d.unsure ? t("own.unsureOpen") : ""); $("#spotCheck").hidden = !d.unsure;
+    $("#spotModal").hidden = false; $("#spotFreq").focus();
+  });
+  $("#spotCancel").addEventListener("click", spotClose);
+  $("#spotModal").addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#spotCancel").disabled) spotClose(); });
+  $("#spotSend").addEventListener("click", async () => {
+    showError($("#spotError"), ""); spotBusy(true); $("#spotSend").textContent = t("own.sending");
+    let r;
+    try { r = await api.spot_send($("#spotFreq").value, $("#spotMode").value, $("#spotComment").value); }
+    catch (e) { r = { error: String(e), unsure: false }; }
+    spotBusy(false); $("#spotSend").textContent = t("own.send");
+    if (r.ok) { spotClose(); toast(t("own.sent")); return; }
+    showError($("#spotError"), r.error); $("#spotCheck").hidden = !r.unsure;
+    $(r.unsure ? "#spotCheck" : "#spotSend").focus();   // disabling the button dropped the focus: Esc needs it in here
+  });
+  $("#spotCheck").addEventListener("click", async () => {
+    spotBusy(true);
+    let r;
+    try { r = await api.spot_check(); } catch (e) { r = { error: String(e) }; }
+    spotBusy(false);
+    if (r.found) { spotClose(); toast(t("own.found")); return; }
+    showError($("#spotError"), r.ok ? t("own.notFound") : r.error); $("#spotCheck").focus();
+  });
 
   // ---- finish: stop, write this park's upload file(s), back to the start
   const finishLabels = () => ($("#finishLive").textContent = t("live.finish"));

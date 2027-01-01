@@ -37,8 +37,8 @@ from potacommon import (APP_NAME, CALL_RE, DEFAULT_OUT, VERSION, adif_mode, band
                         save_settings, split_parks, LOG_NAME, setup_log)
 from qsolog import decided_parks
 from receiver import DEFAULT_LISTENERS, Receiver, describe_state
-from spots import (SESSION_MARGIN, SpotLogger, clear_records, common_locations, countries, example_parks, history_parks,
-                   distance_km, park_info, parks_middle, park_status, linear_parks, shift_hours, shipped_parks, summarize, tag_candidate)
+from spots import (SESSION_MARGIN, OwnSpots, SpotError, SpotLogger, clear_records, common_locations, countries, example_parks, history_parks,
+                   distance_km, last_heard, nfer_note, park_info, parks_middle, park_status, linear_parks, shift_hours, shipped_parks, summarize, tag_candidate)
 from window import BarMode, set_zoom
 
 SETTINGS_KEYS = ("call", "calls", "op_list", "parks", "prefix", "adif", "out", "source", "lang", "country", "terms_accepted", "guide_seen", "beta", "offline", "p2p_auto", "lookup", "on_top", "font_scale", "theme", "bar_style", "dist_unit")   # "live" is set by start_live/finish_live only
@@ -116,6 +116,8 @@ class Api:
         self._locs = {}               # {park: location} of the running session (parks across prefectures)
         self._operator = ""           # a club station's operator (OPERATOR) for QSOs whose logger sends none
         self._hunted = (0, None)      # (computed at, mypota.first_hunted) - the "New" marks
+        self._own = OwnSpots()        # スポットを出す
+        self._confirming = None       # the activation whose confirmation is on the screen: spot_send needs it
         self._spots_cache = (0, [])   # (fetched at, raw spots) for the アクティベート中 page
         self.start_receiver()
         self._resume_live()
@@ -434,6 +436,50 @@ class Api:
         save_settings({"operators": dict(load_settings().get("operators") or {}, **{live["call"]: operator}),
                        "live": dict(live, operator=operator)})
         return {"ok": True, "operator": operator}
+
+    # ---- the operator's own spot: shown first (spot_draft), sent only from there (spot_send)
+    def _activation(self):
+        lg = self._logger
+        return (lg.call, tuple(lg.parks), lg.session["start"]) if self._recording() else None
+
+    def spot_draft(self):
+        """What the confirmation shows before anything is sent."""
+        now = self._activation()
+        if not now:
+            return {"ok": False, "error": t("api.notRecording")}
+        call, parks, start = now
+        freq, mode = last_heard(qsolog.between(iso_minutes(start)), parks, start)
+        self._confirming = now
+        return {"ok": True, "call": call, "parks": parks, "freq": freq, "mode": mode, "nfer": nfer_note(parks),
+                "unsure": bool(self._own.unsure(call, parks))}
+
+    def spot_send(self, freq, mode, comment=""):
+        now = self._activation()
+        if not now:
+            return {"ok": False, "error": t("api.notRecording")}
+        if now != self._confirming:
+            return {"ok": False, "error": t("api.spotAgain")}
+        call, parks, _ = now
+        loc = ""
+        if len(parks) > 1:
+            options = [o["code"] for o in common_locations(parks)["options"]]
+            loc = next(iter(self._locs.values()), "") or (options[0] if len(options) == 1 else "")
+        try:
+            self._own.send(call, parks, freq, mode, comment, loc)
+        except SpotError as e:
+            return {"ok": False, "error": str(e), "unsure": e.unsure}
+        self._confirming = None
+        return {"ok": True}
+
+    def spot_check(self):
+        """Did the spot that got no answer arrive? Only reads."""
+        now = self._activation()
+        if not now:
+            return {"ok": False, "error": t("api.notRecording")}
+        try:
+            return {"ok": True, "found": self._own.arrived(*now[:2])}
+        except SpotError as e:
+            return {"ok": False, "error": str(e)}
 
     def _in_session(self, rec):
         """Does this QSO belong in the running session's list: logged at one of its parks today (a park

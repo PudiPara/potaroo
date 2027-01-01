@@ -60,7 +60,7 @@ The other station's park is decided in this order:
 3. **Spots recorded while on the air** (only when building from an ADIF file; spots from 30 minutes before to 10 minutes after the QSO)
 4. SIG_INFO / POTA_REF from the logger
 
-It only reads data pota.app makes public (api.pota.app), with no login (and no official support from POTA). Keeping the log is your logger's job: this app only makes the decisions and writes the upload files, and never changes your logger's log.
+It reads data pota.app makes public (api.pota.app). The only thing it sends to pota.app is your own spot, when you press “Send” in the “Spot yourself” confirmation. No login is needed (and there is no official support from POTA). Keeping the log is your logger's job: this app only makes the decisions, writes the upload files and sends your own spot, and never changes your logger's log.
 
 ## Download
 

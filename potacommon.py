@@ -2,9 +2,12 @@
 settings and JSON files, ADIF, callsigns, parks, bands and modes, time."""
 import datetime as dt
 import email.utils
+import errno
+import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -19,7 +22,7 @@ API = "https://api.pota.app"
 PARK_RE = re.compile(r"\b([A-Z0-9]{1,4}-\d{4,5})\b")
 APP_NAME = "Potaroo"
 OLD_NAME = "POTA Upload Helper"      # the name until 2.0.0: its data folder is moved over on first start
-VERSION = "2.0.68"
+VERSION = "2.0.69"
 
 
 def _moved(new, old):
@@ -288,6 +291,74 @@ def fetch_json(path, timeout=20):
         out = subprocess.run(["curl", "-sS", "-m", str(timeout), "-A", USER_AGENT, url],
                              capture_output=True, check=True, **kw)
         return json.loads(out.stdout.decode("utf-8"))
+
+
+class Unsure(Exception):
+    """A POST that may have arrived: no answer in time, a cut connection, a server error, or an answer that cannot be read."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib follows a redirect as a GET, without the body: a POST stops at the redirect (an HTTPError 3xx) instead."""
+
+    def redirect_request(self, *a):
+        return None
+
+
+def _post_open(req, timeout):
+    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+
+
+NOT_SENT = (errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH)
+
+
+def post_json(path, body, timeout=15):
+    """POST api.pota.app/<path>, once. -> the answer's JSON. A POST is never repeated, so the failures are told apart:
+    Unsure = it may have arrived; anything else raised = it did not, or pota.app refused it (HTTPError).
+    An Unsure does not mark the host down: the operator looks up whether it arrived right after."""
+    url = API + "/" + path.lstrip("/")
+    net_check(url)
+    data = json.dumps(body).encode("utf-8")
+    try:
+        req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"})
+        with _post_open(req, timeout) as r:
+            net_result(url, True)
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        net_result(url, True)
+        if not 400 <= e.code < 500 or e.code == 408:
+            raise Unsure(str(e)) from e
+        raise
+    except OSError as e:
+        why = getattr(e, "reason", e)
+        if cert_problem(e):            # the handshake failed: nothing went out yet, so curl's is still the only POST
+            raw = _curl_post(url, data, timeout)
+        elif isinstance(why, socket.gaierror) or getattr(why, "errno", None) in NOT_SENT or isinstance(why, ConnectionRefusedError):
+            net_result(url, False)
+            raise
+        else:
+            raise Unsure(str(e)) from e
+    except http.client.HTTPException as e:
+        raise Unsure(str(e)) from e
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except ValueError as e:
+        raise Unsure("not JSON") from e
+
+
+def _curl_post(url, data, timeout):
+    """-q: the user's .curlrc is not read (a retry or a redirect there could send the spot twice or elsewhere)."""
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    p = subprocess.run(["curl", "-q", "-sS", "-m", str(timeout), "-A", USER_AGENT, "-H", "Content-Type: application/json",
+                        "--data-binary", "@-", "-w", "\n%{http_code}", url], input=data, capture_output=True, **kw)
+    if p.returncode in (5, 6, 7, 35, 60):    # no proxy / host / connection, TLS: nothing went out
+        raise urllib.error.URLError(p.stderr.decode("utf-8", "replace").strip())
+    raw, _, code = p.stdout.rpartition(b"\n")
+    code = int(code) if code.isdigit() else 0
+    if p.returncode == 0 and 400 <= code < 500 and code != 408:
+        raise urllib.error.HTTPError(url, code, "refused", None, None)
+    if p.returncode or not 200 <= code < 300:
+        raise Unsure("curl %d, HTTP %d" % (p.returncode, code))
+    return raw
 
 
 # ---------- bands and modes ----------
